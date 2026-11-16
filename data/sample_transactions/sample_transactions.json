@@ -1,0 +1,203 @@
+[
+  {
+    "scenario": "amount",
+    "expected_rules": [
+      "HIGH_AMOUNT"
+    ],
+    "event": {
+      "transaction_id": "TXN-2026-9901",
+      "user_id": "USR-4421",
+      "montant": 12500.0,
+      "devise": "MAD",
+      "lieu": "Rabat",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:30:00Z"
+    }
+  },
+  {
+    "scenario": "normal",
+    "expected_rules": [],
+    "event": {
+      "transaction_id": "TXN-340188E17A87",
+      "user_id": "USR-001",
+      "montant": 120,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:29:58Z"
+    }
+  },
+  {
+    "scenario": "normal",
+    "expected_rules": [],
+    "event": {
+      "transaction_id": "TXN-AAA7B2802BB9",
+      "user_id": "USR-002",
+      "montant": 135,
+      "devise": "MAD",
+      "lieu": "Rabat",
+      "terminal_type": "POS",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:29:59Z"
+    }
+  },
+  {
+    "scenario": "normal",
+    "expected_rules": [],
+    "event": {
+      "transaction_id": "TXN-2339DFE672A8",
+      "user_id": "USR-003",
+      "montant": 150,
+      "devise": "MAD",
+      "lieu": "Marrakech",
+      "terminal_type": "MOBILE",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:30:00Z"
+    }
+  },
+  {
+    "scenario": "amount",
+    "expected_rules": [
+      "HIGH_AMOUNT"
+    ],
+    "event": {
+      "transaction_id": "TXN-1AF469D7D985",
+      "user_id": "USR-003",
+      "montant": 10001,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:30:00Z"
+    }
+  },
+  {
+    "scenario": "velocity",
+    "expected_rules": [
+      "VELOCITY"
+    ],
+    "event": {
+      "transaction_id": "TXN-4776CFFE4B2E",
+      "user_id": "USR-001",
+      "montant": 210,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:28:30Z"
+    }
+  },
+  {
+    "scenario": "velocity",
+    "expected_rules": [
+      "VELOCITY"
+    ],
+    "event": {
+      "transaction_id": "TXN-CD41C1FC9CB6",
+      "user_id": "USR-001",
+      "montant": 211,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:29:00Z"
+    }
+  },
+  {
+    "scenario": "velocity",
+    "expected_rules": [
+      "VELOCITY"
+    ],
+    "event": {
+      "transaction_id": "TXN-F782DBD4136C",
+      "user_id": "USR-001",
+      "montant": 212,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:29:30Z"
+    }
+  },
+  {
+    "scenario": "velocity",
+    "expected_rules": [
+      "VELOCITY"
+    ],
+    "event": {
+      "transaction_id": "TXN-D2734917EC1E",
+      "user_id": "USR-001",
+      "montant": 213,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:30:00Z"
+    }
+  },
+  {
+    "scenario": "geographic",
+    "expected_rules": [
+      "GEO_INCONSISTENCY"
+    ],
+    "event": {
+      "transaction_id": "TXN-FF809014AF1D",
+      "user_id": "USR-002",
+      "montant": 240,
+      "devise": "MAD",
+      "lieu": "Rabat",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:25:00Z"
+    }
+  },
+  {
+    "scenario": "geographic",
+    "expected_rules": [
+      "GEO_INCONSISTENCY"
+    ],
+    "event": {
+      "transaction_id": "TXN-895AAA1A2357",
+      "user_id": "USR-002",
+      "montant": 260,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:30:00Z"
+    }
+  },
+  {
+    "scenario": "suspicious_ip",
+    "expected_rules": [
+      "SUSPICIOUS_IP"
+    ],
+    "event": {
+      "transaction_id": "TXN-46CDE7AACB9F",
+      "user_id": "USR-004",
+      "montant": 350,
+      "devise": "MAD",
+      "lieu": "Casablanca",
+      "terminal_type": "WEB",
+      "ip_address": "203.0.113.66",
+      "timestamp": "2026-10-06T09:30:00Z"
+    }
+  },
+  {
+    "scenario": "late",
+    "expected_rules": [],
+    "note": "rejeté vers invalid_events (hors watermark de 2 min)",
+    "event": {
+      "transaction_id": "TXN-9AEA084C7639",
+      "user_id": "USR-005",
+      "montant": 180,
+      "devise": "MAD",
+      "lieu": "Tanger",
+      "terminal_type": "WEB",
+      "ip_address": "196.200.45.12",
+      "timestamp": "2026-10-06T09:20:00Z"
+    }
+  }
+]

@@ -1,0 +1,4 @@
+[
+  {"ip_address":"203.0.113.66","threat_type":"synthetic_test_indicator","severity":"high","source":"project_demo"},
+  {"ip_address":"198.51.100.23","threat_type":"synthetic_test_indicator","severity":"medium","source":"project_demo"}
+]

@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.pytest_tmp/
+checkpoints/
+delta/
+*.log
+
+.venv/
+__pycache__/
+.pytest_cache/
+.pytest_tmp/
+checkpoints/
+delta/
+spark-warehouse/
+models/isolation_forest/model.joblib
+*.bak

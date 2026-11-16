@@ -1,0 +1,7 @@
+[
+  {"user_id":"USR-001","zone_habituelle":"Casablanca","montant_moyen":450.0},
+  {"user_id":"USR-002","zone_habituelle":"Rabat","montant_moyen":780.0},
+  {"user_id":"USR-003","zone_habituelle":"Marrakech","montant_moyen":320.0},
+  {"user_id":"USR-004","zone_habituelle":"Fès","montant_moyen":1100.0},
+  {"user_id":"USR-005","zone_habituelle":"Tanger","montant_moyen":600.0}
+]

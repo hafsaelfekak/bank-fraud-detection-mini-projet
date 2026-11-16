@@ -1,0 +1,8 @@
+# Runtime de streaming compatible Spark/Delta; Python 3.11+ et Java 17+.
+pyspark==4.1.1
+delta-spark==4.2.0
+kafka-python>=2.2,<3
+scikit-learn>=1.6,<2
+joblib>=1.4,<2
+pandas>=2.2,<4
+pytest>=8,<10
