@@ -25,6 +25,11 @@ def _fmt_money(value: float) -> str:
     return f"{value:,.0f} DH".replace(",", " ")
 
 
+def _estimated(alerts: pd.DataFrame) -> bool:
+    """Vrai si la latence des alertes affichées est surtout estimée (écriture Delta) et non exacte."""
+    return len(alerts) > 0 and "latency_source" in alerts and (alerts["latency_source"] != "Alerte Kafka (exact)").mean() > 0.5
+
+
 def _fmt_s(value: float | None) -> str:
     return "—" if value is None else (f"{value * 1000:.0f} ms" if value < 1 else f"{value:.1f} s")
 
@@ -40,7 +45,7 @@ def overview(view: data.View, ds: data.Dataset, tz: str) -> None:
         ("Critiques", _fmt_int(k["critical"]), "niveau CRITICAL", "bad" if k["critical"] else "ok"),
         ("Risque moyen", f"{k['avg_risk']:.2f}", "0 = sûr · 1 = fraude", ""),
         ("Montant bloqué", _fmt_money(k["blocked_amount"]), "transactions alertées", "warn"),
-        ("Latence médiane", _fmt_s(lat["median"]), f"P95 : {_fmt_s(lat['p95'])}", "warn" if over_target else "ok"),
+        ("Latence médiane", _fmt_s(lat["median"]), f"P95 : {_fmt_s(lat['p95'])}" + (" · estimée" if _estimated(view.alerts) else ""), "warn" if over_target else "ok"),
         ("Rejetés", _fmt_int(k["invalid"]), "invalides / hors watermark", "warn" if k["invalid"] else "ok"),
     ])
     st.write("")
@@ -74,7 +79,8 @@ def _alerts_table(alerts: pd.DataFrame, tz: str, height: int | None = None) -> N
         return
     shown = pd.DataFrame({
         "Heure d'alerte": data.to_local(alerts["alert_timestamp"], tz), "Niveau": alerts["niveau"], "Score": alerts["risk_score"],
-        "Règles": alerts["rules_text"], "Utilisateur": alerts["user_id"], "Latence (s)": alerts["latency_s"].round(1), "Alerte": alerts["alert_id"],
+        "Règles": alerts["rules_text"], "Utilisateur": alerts["user_id"], "Latence (s)": alerts["latency_s"].round(1),
+        "Mesure": alerts["latency_source"].str.replace(" (exact)", "", regex=False).str.replace(" (estimée)", " ≈", regex=False), "Alerte": alerts["alert_id"],
     })
     config_cols = {"Heure d'alerte": st.column_config.DatetimeColumn(format="DD/MM HH:mm:ss"),
                    "Score": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.2f")}
@@ -82,19 +88,58 @@ def _alerts_table(alerts: pd.DataFrame, tz: str, height: int | None = None) -> N
 
 
 # ======================================================================= 2. Alertes & latence
-def alerts_latency(view: data.View, tz: str) -> None:
-    lat = data.latency_stats(view.alerts)
+def _alerts_sync_notice(ds: data.Dataset) -> None:
+    """Explique pourquoi certaines alertes sont reconstituées quand fraud_alerts est incomplète."""
+    d = ds.diagnostics
+    if not d["out_of_sync"] and not d["read_errors"]:
+        return
+    if d["out_of_sync"]:
+        theme.note(
+            f"La table Delta <code>fraud_alerts</code> contient <b>{d['table_alerts']}</b> alerte(s) alors que <code>clean_transactions</code> "
+            f"en compte <b>{d['clean_alerts']}</b> (décision <code>BLOCK_SIMULATION</code>). Les <b>{d['reconstituted']}</b> alertes manquantes sont "
+            f"<b>reconstituées</b> depuis <code>clean_transactions</code> : ce sont de vraies alertes, mais leur latence est <b>estimée</b> "
+            f"à l'écriture Delta (colonne « Mesure ≈ ») au lieu de l'émission exacte de l'alerte.", warn=True)
+        with st.expander("Pourquoi fraud_alerts est-elle incomplète ?"):
+            st.markdown(
+                f"- Dernier numéro de batch écrit — `clean_transactions` : **{d['clean_last_batch']}** · `fraud_alerts` : **{d['alerts_last_batch']}**.\n"
+                "- Delta **ignore silencieusement** une écriture dont le numéro de batch (`txnVersion`) est inférieur ou égal au dernier "
+                "enregistré pour cette table. Cela arrive quand le dossier `checkpoints/` est supprimé **sans** supprimer `delta/` : "
+                "Spark repart du batch 0 alors que les tables Delta se souviennent d'un numéro plus élevé.\n"
+                "- Autres causes : une écriture qui a échoué, ou une table alimentée par une ancienne version du pipeline.\n\n"
+                "**Remise à zéro propre** : arrêter le streaming, puis `Remove-Item -Recurse -Force checkpoints, delta`, relancer le streaming et le producteur.")
+    if d["read_errors"]:
+        st.error(f"{len(d['read_errors'])} fichier(s) de `fraud_alerts` illisible(s) : " + " · ".join(d["read_errors"][:3]))
+
+
+def _latency_cards(lat: dict, count_label: str, count_sub: str) -> None:
     theme.cards([
-        ("Alertes mesurées", _fmt_int(lat["count"]), "latence de bout en bout", "info"),
+        (count_label, _fmt_int(lat["count"]), count_sub, "info"),
         ("Minimum", _fmt_s(lat["min"]), "", ""), ("Médiane", _fmt_s(lat["median"]), "", "warn"),
-        ("P95", _fmt_s(lat["p95"]), "95 % des alertes en dessous", "warn"), ("Maximum", _fmt_s(lat["max"]), "", ""),
+        ("P95", _fmt_s(lat["p95"]), "95 % en dessous", "warn"), ("Maximum", _fmt_s(lat["max"]), "", ""),
     ])
+
+
+BACKDATED_S = 120  # au-delà, l'événement a été antidaté (le watermark du pipeline est de 120 s)
+
+
+def alerts_latency(view: data.View, ds: data.Dataset, tz: str) -> None:
+    _alerts_sync_notice(ds)
+    ignore = st.toggle(f"Ignorer les événements antidatés (latence > {BACKDATED_S} s)", key="ignore_backdated",
+                       help="Les scénarios velocity, geographic et late du producteur datent les transactions dans le passé "
+                            "(jusqu'à 10 min) : leur latence inclut ce décalage artificiel. Le mode mixed et normal --count 1 "
+                            "datent les transactions à l'instant de l'envoi.")
+    if ignore:
+        view = data.View(view.clean[(view.clean["latency_write_s"].isna()) | (view.clean["latency_write_s"] <= BACKDATED_S)],
+                         view.alerts[(view.alerts["latency_s"].isna()) | (view.alerts["latency_s"] <= BACKDATED_S)],
+                         view.invalid, view.aux, view.reference_time)
+    lat = data.latency_stats(view.alerts)
+    _latency_cards(lat, "Alertes mesurées", "estimée à l'écriture Delta" if _estimated(view.alerts) else "émission exacte de l'alerte")
     theme.note("La latence est le délai entre l'heure de la transaction (<code>event_timestamp</code>) et l'émission de l'alerte "
                "(<code>alert_timestamp</code>). La ligne rouge rappelle l'objectif du sujet (scoring sous la seconde) : "
                "ce graphique montre où se situe réellement le pipeline.", warn=lat["median"] is not None and lat["median"] > config.LATENCY_TARGET_S)
     left, right = st.columns([2, 1])
     with left:
-        st.subheader("Latence dans le temps")
+        st.subheader("Latence des alertes dans le temps")
         chart(charts.latency_timeline(view.alerts, tz))
     with right:
         st.subheader("Distribution")
@@ -115,13 +160,32 @@ def alerts_latency(view: data.View, tz: str) -> None:
         with a:
             st.markdown(f"**{alert['niveau']}** · score **{alert['risk_score']:.2f}** (modèle : {alert['ml_score']:.2f}) · décision `{alert['decision']}`")
             st.markdown(f"**Règles :** {alert['rules_text']}")
-            st.markdown(f"**Latence :** {_fmt_s(alert['latency_s'])} — transaction `{alert['event_timestamp']:%H:%M:%S}` → alerte `{alert['alert_timestamp']:%H:%M:%S}` (UTC)")
+            stamp = "" if pd.isna(alert["alert_timestamp"]) else f" → alerte `{alert['alert_timestamp']:%H:%M:%S}`"
+            st.markdown(f"**Latence :** {_fmt_s(alert['latency_s'])} — transaction `{alert['event_timestamp']:%H:%M:%S}`{stamp} (UTC)  \n"
+                        f"*Mesure : {alert['latency_source']}*")
         with b:
             if not txs.empty:
                 tx = txs.iloc[0]
                 st.json({"transaction_id": tx["transaction_id"], "utilisateur": tx["user_id"], "montant": f"{tx['montant']:,.2f} {tx['devise']}",
-                         "lieu": tx["lieu"], "zone_habituelle": tx["profile_zone"], "terminal": tx["terminal_type"], "ip": tx["ip_address"],
+                         "lieu": tx["lieu"], "zone_habituelle": None if pd.isna(tx["profile_zone"]) else tx["profile_zone"], "terminal": tx["terminal_type"], "ip": tx["ip_address"],
                          "transactions_5min": int(tx["nombre_transactions_5min"]), "changement_zone": bool(tx["changement_zone"]), "ip_suspecte": bool(tx["ip_suspecte"])}, expanded=True)
+
+    # ---- latence calculée pour CHAQUE transaction traitée
+    st.divider()
+    st.subheader("Latence de chaque transaction")
+    every = view.clean.dropna(subset=["latency_write_s"])
+    theme.note("Pour <b>chaque transaction</b> (alertée ou non), la latence est le délai entre <code>event_timestamp</code> et l'heure d'écriture "
+               "du fichier Delta qui la contient (fin du micro-batch). C'est une mesure de bout en bout de la persistance : elle est "
+               "légèrement supérieure à l'émission de l'alerte, qui part avant l'écriture Delta.")
+    if every.empty:
+        st.caption("Aucune heure d'écriture disponible pour ces transactions.")
+        return
+    _latency_cards(data.latency_stats(every.rename(columns={"latency_write_s": "latency_s"})), "Transactions mesurées", "événement → écriture Delta")
+    left, right = st.columns([2, 1])
+    with left:
+        chart(charts.latency_timeline(every, tz, time_col="_written_at", id_col="transaction_id", title="Heure d'écriture", latency_col="latency_write_s"))
+    with right:
+        chart(charts.latency_hist(every, latency_col="latency_write_s", y_title="Transactions"))
 
 
 # ======================================================================= 3. Transactions
@@ -166,11 +230,13 @@ def transactions(view: data.View, tz: str) -> None:
     shown = pd.DataFrame({
         "Heure": data.to_local(latest["event_timestamp"], tz), "Niveau": latest["niveau"], "Score": latest["risk_score"],
         "Modèle": latest["ml_score"], "Règles": latest["rules_text"], "Utilisateur": latest["user_id"], "Montant": latest["montant"],
-        "Lieu": latest["lieu"], "Canal": latest["terminal_type"], "IP": latest["ip_address"], "Tx 5 min": latest["nombre_transactions_5min"], "ID": latest["transaction_id"],
+        "Lieu": latest["lieu"], "Canal": latest["terminal_type"], "IP": latest["ip_address"], "Tx 5 min": latest["nombre_transactions_5min"],
+        "Latence (s)": latest["latency_write_s"].round(1), "ID": latest["transaction_id"],
     })
     table(shown, height=380, column_config={"Heure": st.column_config.DatetimeColumn(format="DD/MM HH:mm:ss"),
           "Score": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.2f"),
-          "Modèle": st.column_config.NumberColumn(format="%.2f"), "Montant": st.column_config.NumberColumn(format="%.0f")})
+          "Modèle": st.column_config.NumberColumn(format="%.2f"), "Montant": st.column_config.NumberColumn(format="%.0f"),
+          "Latence (s)": st.column_config.NumberColumn(format="%.1f")})
     st.caption(f"{len(latest)} transactions les plus récentes affichées sur {len(clean)}.")
 
 
@@ -262,7 +328,7 @@ def audit(view: data.View, ds: data.Dataset, tz: str) -> None:
 
     st.subheader("Tables Delta Lake")
     inv = pd.DataFrame([{"Table": name, "Partitionnement": " / ".join(config.TABLE_PARTITIONS[name]), "Version": i.get("version"),
-                         "Lignes": i.get("rows"), "Fichiers": i.get("files"), "Taille (Ko)": round(i.get("bytes", 0) / 1024, 1),
+                         "Lignes": i.get("rows"), "Fichiers": i.get("files"), "Dernier batch": i.get("last_batch"), "Taille (Ko)": round(i.get("bytes", 0) / 1024, 1),
                          "Dernière écriture": data.to_local(pd.Series([i["last_write"]]), tz).iloc[0] if pd.notna(i.get("last_write")) else None}
                         for name, i in ds.inventory.items()])
     table(inv, column_config={"Dernière écriture": st.column_config.DatetimeColumn(format="DD/MM HH:mm:ss")})

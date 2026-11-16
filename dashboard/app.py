@@ -106,7 +106,7 @@ def dashboard(s: dict) -> None:
     with tabs[0]:
         views.overview(view, ds, s["tz"])
     with tabs[1]:
-        views.alerts_latency(view, s["tz"])
+        views.alerts_latency(view, ds, s["tz"])
     with tabs[2]:
         views.transactions(view, s["tz"])
     with tabs[3]:

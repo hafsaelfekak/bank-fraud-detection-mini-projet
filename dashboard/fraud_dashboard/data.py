@@ -23,11 +23,18 @@ class Dataset:
     source: str                                   # "delta" | "demo"
     inventory: dict[str, dict] = field(default_factory=dict)
     signature: tuple = ()
+    unified_alerts: pd.DataFrame = field(init=False)
+    diagnostics: dict = field(init=False)
+
+    def __post_init__(self):
+        self.unified_alerts, self.diagnostics = build_alerts(self.tables["clean_transactions"], self.tables["fraud_alerts"], self.inventory)
 
     @property
     def clean(self): return self.tables["clean_transactions"]
     @property
-    def alerts(self): return self.tables["fraud_alerts"]
+    def alerts(self): return self.unified_alerts          # fraud_alerts + alertes reconstituées
+    @property
+    def alerts_table(self): return self.tables["fraud_alerts"]  # table Delta brute
     @property
     def invalid(self): return self.tables["invalid_events"]
     @property
@@ -76,6 +83,11 @@ def prepare_table(name: str, frame: pd.DataFrame) -> pd.DataFrame:
         df["is_alert"] = df["decision"].eq("BLOCK_SIMULATION")
     if name == "fraud_alerts":
         df["latency_s"] = (df["alert_timestamp"] - df["event_timestamp"]).dt.total_seconds()
+    if name == "clean_transactions":
+        if "_written_at" not in df.columns:
+            df["_written_at"] = pd.NaT
+        df["_written_at"] = pd.to_datetime(df["_written_at"], utc=True, errors="coerce")
+        df["latency_write_s"] = (df["_written_at"] - df["event_timestamp"]).dt.total_seconds()
     sort_col = next((c for c in ("event_timestamp", "received_at") if c in df.columns), None)
     if sort_col:
         df = df.sort_values(sort_col).reset_index(drop=True)
@@ -85,6 +97,45 @@ def prepare_table(name: str, frame: pd.DataFrame) -> pd.DataFrame:
 def prepare_tables(raw: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     return {name: prepare_table(name, raw.get(name, pd.DataFrame(columns=cols)))
             for name, cols in config.TABLE_COLUMNS.items()}
+
+
+# ------------------------------------------------------------------ alertes unifiées + diagnostic
+def build_alerts(clean: pd.DataFrame, table: pd.DataFrame, inventory: dict | None = None) -> tuple[pd.DataFrame, dict]:
+    """Alertes réelles : table `fraud_alerts` + alertes reconstituées depuis `clean_transactions`.
+
+    Une transaction décidée BLOCK_SIMULATION est une alerte même si la table `fraud_alerts` ne la contient pas
+    (écriture ignorée, table réinitialisée, ancienne version...). Pour ces alertes, la latence est estimée avec
+    l'heure d'écriture du fichier Delta (`_written_at`), au lieu de l'horodatage exact d'émission de l'alerte.
+    """
+    inventory = inventory or {}
+    table = table.copy()
+    table["latency_source"] = "Alerte Kafka (exact)"
+    blocked = clean[clean["is_alert"]] if len(clean) else clean
+    known = set(table["transaction_id"].dropna())
+    missing = blocked[~blocked["transaction_id"].isin(known)] if len(blocked) else blocked
+    derived = pd.DataFrame({
+        "alert_id": "ALT-" + missing["transaction_id"].astype(str), "transaction_id": missing["transaction_id"],
+        "user_id": missing["user_id"], "risk_level": missing["risk_level"], "risk_score": missing["risk_score"],
+        "ml_score": missing["ml_score"], "triggered_rules": missing["triggered_rules"], "ml_anomaly": missing["ml_anomaly"],
+        "decision": missing["decision"], "event_timestamp": missing["event_timestamp"],
+        "alert_timestamp": missing["_written_at"], "dt": missing["dt"],
+    }) if len(missing) else pd.DataFrame(columns=config.TABLE_COLUMNS["fraud_alerts"])
+    if len(derived):
+        derived = prepare_table("fraud_alerts", derived)
+        derived["latency_source"] = "Écriture Delta (estimée)"
+        unified = pd.concat([table, derived], ignore_index=True) if len(table) else derived
+        unified = unified.sort_values("event_timestamp").reset_index(drop=True)
+    else:
+        unified = table
+    clean_batch = (inventory.get("clean_transactions") or {}).get("last_batch")
+    alerts_batch = (inventory.get("fraud_alerts") or {}).get("last_batch")
+    diag = {
+        "clean_alerts": len(blocked), "table_alerts": len(known), "reconstituted": len(derived),
+        "clean_last_batch": clean_batch, "alerts_last_batch": alerts_batch,
+        "out_of_sync": len(derived) > 0,
+        "read_errors": (inventory.get("fraud_alerts") or {}).get("errors", []),
+    }
+    return unified, diag
 
 
 # ------------------------------------------------------------------ dépôt Delta

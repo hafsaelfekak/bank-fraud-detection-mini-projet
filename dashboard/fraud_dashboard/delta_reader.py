@@ -28,6 +28,8 @@ class DeltaTableReader:
         self._files: dict[str, dict] = {}        # chemin relatif -> action `add` active
         self._frames: dict[str, pd.DataFrame] = {}  # cache : un DataFrame par fichier déjà lu
         self.version = -1
+        self.txn: dict[str, int] = {}            # appId -> dernier txnVersion (= numéro de batch Spark)
+        self.errors: list[str] = []              # fichiers illisibles (affichés dans le diagnostic)
 
     # ---------------------------------------------------------------- journal
     @property
@@ -80,6 +82,8 @@ class DeltaTableReader:
                     removed = action["remove"]["path"]
                     self._files.pop(removed, None)
                     self._frames.pop(removed, None)
+                elif "txn" in action:
+                    self.txn[action["txn"]["appId"]] = int(action["txn"]["version"])
             self.version = version
             changed = True
         return changed
@@ -95,18 +99,23 @@ class DeltaTableReader:
     def read(self) -> pd.DataFrame:
         """Contenu courant de la table (fichiers actifs uniquement)."""
         self.refresh()
-        frames = []
+        frames, errors = [], []
         for relative, add in list(self._files.items()):
             frame = self._frames.get(relative)
             if frame is None:
                 try:
                     frame = pq.ParquetFile(self._resolve(relative)).read().to_pandas()
-                except Exception:  # fichier supprimé (VACUUM) ou en cours d'écriture : ignoré
+                except Exception as exc:  # fichier supprimé (VACUUM) ou illisible : signalé, jamais avalé
+                    errors.append(f"{relative} : {type(exc).__name__}: {str(exc)[:120]}")
                     continue
                 for column, value in (add.get("partitionValues") or {}).items():
                     frame[column] = value
+                # Heure d'écriture du fichier par le pipeline (commit du micro-batch) : sert à estimer
+                # la latence événement -> écriture de CHAQUE transaction.
+                frame["_written_at"] = pd.to_datetime(add.get("modificationTime"), unit="ms", utc=True) if add.get("modificationTime") else pd.NaT
                 self._frames[relative] = frame
             frames.append(frame)
+        self.errors = errors
         if not frames:
             return pd.DataFrame(columns=self.columns)
         frames = [f for f in frames if not f.empty] or frames[:1]
@@ -128,6 +137,7 @@ class DeltaTableReader:
                     pass
         return {
             "version": self.version, "files": len(self._files), "rows": rows, "bytes": size,
+            "last_batch": max(self.txn.values()) if self.txn else None, "errors": list(self.errors),
             "last_write": pd.to_datetime(modified, unit="ms", utc=True) if modified else pd.NaT,
         }
 

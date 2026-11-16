@@ -178,3 +178,57 @@ def test_app_survives_empty_delta_directory(tmp_path):
     at = _app().run()
     at.sidebar.text_input[0].set_value(str(tmp_path)).run()
     assert not at.exception
+
+
+# ------------------------------------------------------------------ alertes réelles : fraud_alerts incomplète
+def test_reader_exposes_write_time_and_batch_numbers(tmp_path):
+    deltalake = pytest.importorskip("deltalake")
+    props = deltalake.CommitProperties(app_transactions=[deltalake.Transaction("fraud_stream:x:t", 7)])
+    deltalake.write_deltalake(str(tmp_path / "t"), _small_batch(0, "LOW"), partition_by=["risk_level", "dt"], commit_properties=props)
+    reader = DeltaTableReader(tmp_path / "t")
+    frame = reader.read()
+    assert frame["_written_at"].notna().all() and reader.inventory()["last_batch"] == 7
+
+
+def test_reader_reports_unreadable_files_instead_of_hiding_them(tmp_path):
+    deltalake = pytest.importorskip("deltalake")
+    deltalake.write_deltalake(str(tmp_path / "t"), _small_batch(0, "LOW"), partition_by=["risk_level", "dt"])
+    for parquet in (tmp_path / "t").rglob("*.parquet"):
+        parquet.write_bytes(b"corrompu")
+    reader = DeltaTableReader(tmp_path / "t")
+    assert reader.read().empty and len(reader.errors) == 1 and reader.inventory()["errors"]
+
+
+def test_missing_alerts_are_rebuilt_from_clean_transactions():
+    raw = demo.make_demo(seed=8, n_events=500, span_minutes=60)
+    raw["fraud_alerts"] = raw["fraud_alerts"].head(3)  # table fraud_alerts quasi vide
+    ds = data.Dataset(data.prepare_tables(raw), "delta", {"clean_transactions": {"last_batch": 85}, "fraud_alerts": {"last_batch": 40}})
+    blocked = int(ds.clean["is_alert"].sum())
+    assert len(ds.alerts) == blocked and ds.diagnostics["out_of_sync"]
+    assert ds.diagnostics["reconstituted"] == blocked - 3 and (ds.diagnostics["clean_last_batch"], ds.diagnostics["alerts_last_batch"]) == (85, 40)
+    assert set(ds.alerts["latency_source"]) == {"Alerte Kafka (exact)", "Écriture Delta (estimée)"}
+    assert ds.alerts["latency_s"].notna().all() and ds.alerts["alert_id"].is_unique
+
+
+def test_in_sync_tables_need_no_reconstruction(tables):
+    ds = data.Dataset(tables, "demo")
+    assert not ds.diagnostics["out_of_sync"] and set(ds.alerts["latency_source"]) == {"Alerte Kafka (exact)"}
+    assert ds.clean["latency_write_s"].notna().all() and (ds.clean["latency_write_s"] > 0).all()
+
+
+def test_app_shows_real_alerts_and_latency_when_fraud_alerts_is_incomplete():
+    pytest.importorskip("deltalake")
+    raw = demo.make_demo(seed=4, n_events=400, span_minutes=60)
+    expected = int((raw["clean_transactions"]["decision"] == "BLOCK_SIMULATION").sum())
+    raw["fraud_alerts"] = raw["fraud_alerts"].head(2)
+    with tempfile.TemporaryDirectory() as tmp:
+        write_delta_tables(Path(tmp), {k: v.drop(columns=["_written_at"], errors="ignore") for k, v in raw.items()})
+        at = _app().run()
+        at.session_state["source_manual"] = False
+        at.sidebar.text_input[0].set_value(tmp).run()
+        at.sidebar.selectbox(key="window").select("Tout l'historique").run()
+        assert not at.exception
+        html = " ".join(m.value for m in at.markdown)
+        assert "reconstituées" in html and f"<b>{expected}</b>" in html
+        measured = next(m.value for m in at.markdown if m.value.startswith('<div class="fd-card') and ">Alertes mesurées<" in m.value)
+        assert f'class="v">{expected}<' in measured

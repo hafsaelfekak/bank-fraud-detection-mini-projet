@@ -95,6 +95,14 @@ def make_demo(seed: int = 7, n_events: int = 1400, span_minutes: int = 180, now:
     }).reset_index(drop=True)
     alerts = alerts[alerts["alert_timestamp"] <= now + pd.Timedelta(seconds=20)].reset_index(drop=True)
 
+    # Heure d'écriture Delta de chaque transaction : après l'alerte pour les alertes, après le micro-batch sinon.
+    alert_time = dict(zip(alerts["transaction_id"], alerts["alert_timestamp"]))
+    batch_latency = np.clip(rng.lognormal(np.log(11), 0.4, len(clean)), 4, 40)
+    written = []
+    for tid, event, lat in zip(clean["transaction_id"], clean["event_timestamp"], batch_latency):
+        written.append(alert_time[tid] + pd.Timedelta(seconds=float(rng.uniform(1.5, 4))) if tid in alert_time else event + pd.Timedelta(seconds=float(lat) + 2))
+    clean["_written_at"] = pd.to_datetime(written, utc=True)
+
     reasons = ["missing_required_field_or_invalid_amount_or_timestamp"] * 3 + ["event_time_older_than_2_minute_watermark"] * 2
     bad_raw = ['{"transaction_id": "TXN-INVALID", "montant": ', "pas du json", "{}",
                json.dumps({"transaction_id": "TXN-LATE-1", "user_id": "USR-005", "montant": 180.0, "devise": "MAD",
@@ -130,5 +138,5 @@ def make_demo(seed: int = 7, n_events: int = 1400, span_minutes: int = 180, now:
 def demo_inventory(tables: dict[str, pd.DataFrame]) -> dict[str, dict]:
     now = pd.Timestamp.now(tz="UTC")
     return {name: {"version": 0, "files": len(frame.groupby(config.TABLE_PARTITIONS[name])) if len(frame) else 0,
-                   "rows": len(frame), "bytes": int(len(frame) * 210), "last_write": now}
+                   "rows": len(frame), "bytes": int(len(frame) * 210), "last_write": now, "last_batch": len(frame) // 8, "errors": []}
             for name, frame in tables.items()}

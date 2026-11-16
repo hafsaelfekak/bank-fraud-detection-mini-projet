@@ -41,6 +41,19 @@ Delta** produites par le streaming, **sans Spark ni Java**, et se met à jour to
 | Audit & qualité | événements rejetés et motifs (JSON invalide, watermark), Threat Intelligence, flux archivés, inventaire et partitions Delta |
 | Pipeline & règles | schéma d'architecture, seuils métier, politique de décision, état des composants |
 
+## Alertes et latence
+
+- **Alertes** : le dashboard affiche *toutes* les alertes réelles. Une transaction décidée `BLOCK_SIMULATION` dans
+  `clean_transactions` est une alerte, même si la table `fraud_alerts` ne la contient pas. Dans ce cas elle est
+  **reconstituée** (colonne « Mesure ≈ ») et un avertissement indique l'écart avec les numéros de batch de chaque table.
+- **Latence d'une alerte** = `alert_timestamp − event_timestamp` (exacte quand l'alerte vient de `fraud_alerts`).
+- **Latence de chaque transaction** = heure d'écriture du fichier Delta qui la contient − `event_timestamp`
+  (alertée ou non ; légèrement supérieure à l'émission de l'alerte, qui part avant l'écriture Delta).
+- Les scénarios `velocity`, `geographic` et `late` du producteur **antidatent** les transactions : leur latence inclut ce
+  décalage artificiel. L'option « Ignorer les événements antidatés » les écarte ; `--scenario mixed` mesure la vraie latence.
+- Si `fraud_alerts` est incomplète : Delta ignore une écriture dont le numéro de batch est ≤ au dernier enregistré. Cela arrive
+  quand `checkpoints/` est supprimé sans `delta/`. Remise à zéro : `Remove-Item -Recurse -Force checkpoints, delta`.
+
 ## Configuration
 
 Les chemins et seuils sont lus dans `config/settings.py` du projet. Variables d'environnement facultatives :
